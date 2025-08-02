@@ -4,7 +4,7 @@ Uses Pydantic settings to load and validate environment variables.
 """
 
 from pydantic_settings import BaseSettings
-from pydantic import Field
+from pydantic import Field, ConfigDict
 from typing import List, Optional
 import os
 from pathlib import Path
@@ -12,6 +12,14 @@ from pathlib import Path
 
 class Settings(BaseSettings):
     """Application configuration loaded from environment variables"""
+    
+    # Use model_config for newer Pydantic versions
+    model_config = ConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+        extra="ignore"  # Ignore extra fields from environment
+    )
     
     # API Keys
     openai_api_key: Optional[str] = Field(None, env="OPENAI_API_KEY")
@@ -40,11 +48,6 @@ class Settings(BaseSettings):
     approval_timeout: int = Field(3600, env="APPROVAL_TIMEOUT")  # 1 hour
     max_revision_attempts: int = Field(3, env="MAX_REVISION_ATTEMPTS")
     enable_research: bool = Field(True, env="ENABLE_RESEARCH")
-    
-    class Config:
-        env_file = ".env"
-        env_file_encoding = "utf-8"
-        case_sensitive = False
     
     @property
     def cors_origins_list(self) -> List[str]:
