@@ -27,6 +27,9 @@ const ChatInterface: React.FC = () => {
   // Tech stack management
   const [selectedTechStack, setSelectedTechStack] = useState<TechStackProfile | null>(null);
   const [techStackChanged, setTechStackChanged] = useState(false);
+  
+  // Ref to track if polling should stop
+  const shouldStopPollingRef = useRef(false);
 
   // Auto-scroll to bottom when new messages arrive
   useEffect(() => {
@@ -40,6 +43,15 @@ const ChatInterface: React.FC = () => {
       setHasInitialized(true);
     }
   }, [hasInitialized]);
+
+  // Clear stale workflow state on component unmount
+  useEffect(() => {
+    return () => {
+      // Cleanup function to clear any stale state
+      setWorkflowState(null);
+      setShownStatuses(new Set());
+    };
+  }, []);
 
   /**
    * Add a message with duplicate prevention
@@ -82,6 +94,7 @@ const ChatInterface: React.FC = () => {
           }
           
           // Start polling for updates
+          shouldStopPollingRef.current = false;
           pollWorkflowStatus();
         } else {
           // No workflow, show welcome
@@ -92,7 +105,11 @@ const ChatInterface: React.FC = () => {
       }
     } catch (error) {
       if (error instanceof ApiError && error.status === 404) {
+        // No active workflow found - this is normal
         showWelcomeMessage();
+      } else if (error instanceof ApiError && error.status === 500) {
+        // Server error - show error message
+        setError('Backend server error. Please try refreshing the page.');
       } else {
         setError('Failed to connect to backend. Please ensure the server is running.');
       }
@@ -136,7 +153,7 @@ const ChatInterface: React.FC = () => {
     let isPolling = true;
     
     const poll = async () => {
-      if (!isPolling) return;
+      if (!isPolling || shouldStopPollingRef.current) return;
       
       try {
         const state = await workflowApi.getStatus();
@@ -185,6 +202,24 @@ const ChatInterface: React.FC = () => {
         }
       } catch (error) {
         console.error('Polling error:', error);
+        
+        // Handle specific error cases
+        if (error instanceof ApiError) {
+          if (error.status === 404) {
+            // Workflow not found - stop polling and reset state
+            console.log('Workflow not found during polling - resetting state');
+            setWorkflowState(null);
+            setShownStatuses(new Set());
+            isPolling = false;
+            return;
+          } else if (error.status === 500) {
+            // Server error - wait longer before retrying
+            setTimeout(() => poll(), 15000);
+            return;
+          }
+        }
+        
+        // For other errors, retry after a delay
         setTimeout(() => poll(), 10000);
       }
     };
@@ -228,23 +263,47 @@ const ChatInterface: React.FC = () => {
    * Reset the workflow
    */
   const handleReset = async () => {
+    // Clear error first to prevent any stale error messages
+    setError(null);
+    
+    // Stop polling immediately
+    shouldStopPollingRef.current = true;
+    
     try {
-      await workflowApi.resetWorkflow(workflowState?.workflow_id);
-      setMessages([]);
-      setWorkflowState(null);
-      setError(null);
-      setShownStatuses(new Set());
-      
-      addMessage({
-        id: 'reset',
-        type: 'system',
-        content: 'Workflow reset. You can start a new specification.',
-        timestamp: new Date(),
-      });
+      if (workflowState?.workflow_id) {
+        // Delete the workflow completely instead of just resetting it
+        await workflowApi.deleteWorkflow(workflowState.workflow_id);
+      }
     } catch (error) {
       console.error('Reset error:', error);
-      setError('Failed to reset workflow');
+      // Continue with local reset even if backend reset fails
     }
+    
+    // Always clear local state
+    setMessages([]);
+    setWorkflowState(null);
+    setShownStatuses(new Set());
+    
+    addMessage({
+      id: 'reset',
+      type: 'system',
+      content: 'Workflow reset. You can start a new specification.',
+      timestamp: new Date(),
+    });
+  };
+
+  /**
+   * Force reset workflow state (for handling stale states)
+   */
+  const forceResetWorkflow = () => {
+    // Stop polling immediately
+    shouldStopPollingRef.current = true;
+    
+    setWorkflowState(null);
+    setMessages([]);
+    setShownStatuses(new Set());
+    setError(null);
+    showWelcomeMessage();
   };
 
   /**
@@ -280,7 +339,16 @@ const ChatInterface: React.FC = () => {
    * Handle workflow feedback (approve/revise)
    */
   const handleWorkflowFeedback = async (feedback: string) => {
-    if (!workflowState || !workflowState.workflow_id) return;
+    if (!workflowState || !workflowState.workflow_id) {
+      setError('No active workflow found. Please start a new workflow.');
+      return;
+    }
+
+    // Check if there's actually a pending approval
+    if (!workflowState.pending_approval) {
+      setError('No approval is currently pending. The workflow may have already been processed.');
+      return;
+    }
 
     const isApproval = feedback.toLowerCase().includes('approve') || 
                      feedback.toLowerCase().includes('looks good') || 
@@ -318,6 +386,40 @@ const ChatInterface: React.FC = () => {
       pollWorkflowStatus();
     } catch (error) {
       console.error('Workflow feedback error:', error);
+      
+      // Handle specific error cases
+      if (error instanceof ApiError) {
+        if (error.status === 400 && error.message.includes('No pending approval for this workflow')) {
+          // Workflow state is stale - reset it and show a message
+          setWorkflowState(null);
+          setError('The workflow session has expired. Please start a new workflow.');
+          
+          // Add a system message to inform the user
+          addMessage({
+            type: 'system',
+            content: 'The previous workflow session has expired. You can start a new workflow by describing your feature.',
+            timestamp: new Date(),
+          });
+          
+          // Clear any pending statuses
+          setShownStatuses(new Set());
+          return;
+        } else if (error.status === 404 && error.message.includes('Workflow not found')) {
+          // Workflow doesn't exist - reset state
+          setWorkflowState(null);
+          setError('The workflow was not found. Please start a new workflow.');
+          
+          addMessage({
+            type: 'system',
+            content: 'The previous workflow was not found. You can start a new workflow by describing your feature.',
+            timestamp: new Date(),
+          });
+          
+          setShownStatuses(new Set());
+          return;
+        }
+      }
+      
       setError('Failed to submit feedback. Please try again.');
     }
   };
@@ -390,6 +492,21 @@ const ChatInterface: React.FC = () => {
   const handleSendMessage = async (message: string) => {
     if (!message.trim()) return;
 
+    // Check if we have a valid workflow state for feedback
+    // Only show error if workflow is in an approval state but has no pending approval
+    const approvalStates = [
+      'awaiting_requirements_approval',
+      'awaiting_design_approval', 
+      'awaiting_tasks_approval'
+    ];
+    
+    if (workflowState && 
+        approvalStates.includes(workflowState.status) &&
+        !workflowState.pending_approval) {
+      setError('No approval is currently pending. The workflow may have already been processed.');
+      return;
+    }
+
     // Add user message
     addMessage({
       type: 'user',
@@ -430,6 +547,9 @@ const ChatInterface: React.FC = () => {
         setWorkflowState(state);
         setShownStatuses(new Set()); // Reset for new workflow
         setTechStackChanged(false); // Reset tech stack change flag
+        
+        // Reset polling flag and start polling
+        shouldStopPollingRef.current = false;
         pollWorkflowStatus();
       }
     } catch (error) {
@@ -458,8 +578,22 @@ const ChatInterface: React.FC = () => {
                 <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z" clipRule="evenodd" />
               </svg>
             </div>
-            <div className="ml-3">
+            <div className="ml-3 flex-1">
               <p className="text-sm text-red-700">{error}</p>
+              {/* Show force reset option for stale workflow errors */}
+              {(error.includes('session has expired') || error.includes('workflow was not found') || error.includes('No pending approval')) && (
+                <div className="mt-2">
+                  <button
+                    onClick={forceResetWorkflow}
+                    className="inline-flex items-center px-3 py-1 bg-red-600 hover:bg-red-700 text-white text-xs font-medium rounded transition-colors"
+                  >
+                    <svg className="w-3 h-3 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                    </svg>
+                    Start New Workflow
+                  </button>
+                </div>
+              )}
             </div>
             <div className="ml-auto pl-3">
               <button

@@ -12,7 +12,7 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException, Response
 from fastapi.responses import JSONResponse, PlainTextResponse
 
-from models import GeneratedFilesResponse, LLMConfigRequest
+from models import GeneratedFilesResponse, LLMConfigRequest, LocalLLMConfig
 from workflow_state import get_state_manager
 from template_renderer import SpecRenderer
 from config import settings
@@ -20,7 +20,7 @@ from config import settings
 logger = logging.getLogger(__name__)
 
 # Create router for file endpoints
-router = APIRouter(prefix="/api/spec", tags=["files"])
+router = APIRouter(prefix="/api/files", tags=["files"])
 
 
 @router.get("/files/{workflow_id}")
@@ -265,13 +265,23 @@ async def update_settings(request: LLMConfigRequest) -> Dict[str, Any]:
         logger.info(f"Updating LLM settings to {request.provider}/{request.model_name}")
         
         # Validate the provider and model
-        if request.provider.value not in ["openai", "anthropic"]:
+        if request.provider.value not in ["openai", "anthropic", "lmstudio", "ollama"]:
             raise HTTPException(
                 status_code=400,
                 detail=f"Unsupported LLM provider: {request.provider}"
             )
         
-        # Check API key availability (without storing it server-side)
+        # For local providers, no API key validation needed
+        if request.provider.value in ["lmstudio", "ollama"]:
+            return {
+                "provider": request.provider.value,
+                "model_name": request.model_name,
+                "message": "Local LLM settings updated successfully",
+                "note": "Local LLM providers don't require API keys",
+                "updated_at": datetime.utcnow().isoformat()
+            }
+        
+        # Check API key availability for cloud providers
         api_keys = settings.validate_api_keys()
         
         if request.provider.value == "openai" and not api_keys["openai"]:
@@ -306,6 +316,108 @@ async def update_settings(request: LLMConfigRequest) -> Dict[str, Any]:
         raise HTTPException(
             status_code=500,
             detail=f"Failed to update settings: {str(e)}"
+        )
+
+
+@router.post("/settings/local")
+async def update_local_llm_settings(request: LocalLLMConfig) -> Dict[str, Any]:
+    """
+    Update local LLM provider settings and configuration.
+    
+    Args:
+        request: Local LLM configuration request
+        
+    Returns:
+        Updated configuration status
+    """
+    
+    try:
+        logger.info(f"Updating local LLM settings for {request.provider}")
+        
+        # Validate the provider
+        if request.provider not in ["lmstudio", "ollama"]:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unsupported local LLM provider: {request.provider}"
+            )
+        
+        # Validate base URL format
+        if not request.base_url.startswith(("http://", "https://")):
+            raise HTTPException(
+                status_code=400,
+                detail="Base URL must start with http:// or https://"
+            )
+        
+        # Validate model name
+        if not request.model_name.strip():
+            raise HTTPException(
+                status_code=400,
+                detail="Model name is required"
+            )
+        
+        # Validate optional parameters
+        if request.max_tokens is not None and request.max_tokens <= 0:
+            raise HTTPException(
+                status_code=400,
+                detail="Max tokens must be positive"
+            )
+        
+        if request.temperature is not None and (request.temperature < 0 or request.temperature > 2):
+            raise HTTPException(
+                status_code=400,
+                detail="Temperature must be between 0 and 2"
+            )
+        
+        return {
+            "provider": request.provider,
+            "base_url": request.base_url,
+            "model_name": request.model_name,
+            "max_tokens": request.max_tokens,
+            "temperature": request.temperature,
+            "message": "Local LLM settings updated successfully",
+            "updated_at": datetime.utcnow().isoformat()
+        }
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error updating local LLM settings: {e}")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to update local LLM settings: {str(e)}"
+        )
+
+
+@router.get("/settings/local")
+async def get_local_llm_settings() -> Dict[str, Any]:
+    """
+    Get current local LLM configuration settings.
+    
+    Returns:
+        Current local LLM configuration
+    """
+    
+    try:
+        return {
+            "lmstudio": {
+                "base_url": settings.lmstudio_base_url,
+                "provider": "lmstudio"
+            },
+            "ollama": {
+                "base_url": settings.ollama_base_url,
+                "provider": "ollama"
+            },
+            "default_provider": settings.local_llm_provider,
+            "default_model": settings.default_model,
+            "max_tokens": settings.max_tokens,
+            "temperature": settings.temperature
+        }
+        
+    except Exception as e:
+        logger.error(f"Error getting local LLM settings: {e}")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to get local LLM settings: {str(e)}"
         )
 
 

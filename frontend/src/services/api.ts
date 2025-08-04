@@ -56,9 +56,52 @@ export interface ApprovalRequest {
 }
 
 export interface SettingsUpdateRequest {
-  provider: 'openai' | 'anthropic';
+  provider: 'openai' | 'anthropic' | 'lmstudio' | 'ollama';
   model_name: string;
   api_key?: string;
+}
+
+export interface LocalLLMConfig {
+  provider: 'lmstudio' | 'ollama';
+  base_url: string;
+  model_name: string;
+  max_tokens?: number;
+  temperature?: number;
+}
+
+export interface LocalLLMSettings {
+  lmstudio: {
+    base_url: string;
+    provider: 'lmstudio';
+  };
+  ollama: {
+    base_url: string;
+    provider: 'ollama';
+  };
+  default_provider: string;
+  default_model: string;
+  max_tokens: number;
+  temperature: number;
+}
+
+export interface ProviderStatus {
+  provider: string;
+  available: boolean;
+  models: string[];
+  error?: string;
+  base_url?: string;
+}
+
+export interface ProviderHealthResponse {
+  overall_status: 'healthy' | 'degraded' | 'unhealthy';
+  providers: Record<string, {
+    status: 'healthy' | 'unhealthy';
+    response_time?: string;
+    model?: string;
+    error?: string;
+  }>;
+  recommended_provider?: string;
+  errors: string[];
 }
 
 // Custom error class for API errors
@@ -75,11 +118,12 @@ export class ApiError extends Error {
 }
 
 /**
- * Generic API request function with error handling
+ * Generic API request function with error handling and retry logic
  */
 async function apiRequest<T>(
   endpoint: string,
-  options: RequestInit = {}
+  options: RequestInit = {},
+  retryCount = 0
 ): Promise<T> {
   const url = `${API_BASE_URL}${endpoint}`;
   
@@ -111,6 +155,13 @@ async function apiRequest<T>(
       return await response.text() as unknown as T;
     }
   } catch (error) {
+    // Retry logic for network errors (not for HTTP errors)
+    if (retryCount < 2 && error instanceof Error && error.message.includes('Network Error')) {
+      console.warn(`Network error, retrying... (attempt ${retryCount + 1})`);
+      await new Promise(resolve => setTimeout(resolve, 1000 * (retryCount + 1))); // 1s, 2s delay
+      return apiRequest<T>(endpoint, options, retryCount + 1);
+    }
+    
     if (error instanceof ApiError) {
       throw error;
     }
@@ -163,6 +214,12 @@ export const workflowApi = {
       return Promise.resolve({ message: 'Workflow reset successfully' });
     }
   },
+
+  async deleteWorkflow(workflowId: string): Promise<{ message: string }> {
+    return apiRequest<{ message: string }>(`/api/spec/${workflowId}`, {
+      method: 'DELETE',
+    });
+  },
 };
 
 /**
@@ -177,14 +234,14 @@ export const fileApi = {
     design_file?: string;
     tasks_file?: string;
   }> {
-    return apiRequest<any>('/api/spec/files');
+    return apiRequest<any>('/api/files/files');
   },
 
   /**
    * Preview a specific phase document
    */
   async previewDocument(phase: 'requirements' | 'design' | 'tasks'): Promise<string> {
-    return apiRequest<string>(`/api/spec/preview/${phase}`);
+    return apiRequest<string>(`/api/files/preview/${phase}`);
   },
 };
 
@@ -196,9 +253,75 @@ export const settingsApi = {
    * Update application settings
    */
   async updateSettings(request: SettingsUpdateRequest): Promise<{ message: string }> {
-    return apiRequest<{ message: string }>('/api/spec/settings', {
+    return apiRequest<{ message: string }>('/api/files/settings', {
       method: 'POST',
       body: JSON.stringify(request),
+    });
+  },
+
+  /**
+   * Get local LLM settings
+   */
+  async getLocalLLMSettings(): Promise<LocalLLMSettings> {
+    return apiRequest<LocalLLMSettings>('/api/files/settings/local');
+  },
+
+  /**
+   * Update local LLM settings
+   */
+  async updateLocalLLMSettings(request: LocalLLMConfig): Promise<{ message: string }> {
+    return apiRequest<{ message: string }>('/api/files/settings/local', {
+      method: 'POST',
+      body: JSON.stringify(request),
+    });
+  },
+
+  /**
+   * Get all available providers and their status
+   */
+  async getProviderStatus(): Promise<{ providers: Record<string, ProviderStatus>; default_provider: string; local_provider: string }> {
+    return apiRequest<{ providers: Record<string, ProviderStatus>; default_provider: string; local_provider: string }>('/api/llm/providers/status');
+  },
+
+  /**
+   * Get available models for a specific provider
+   */
+  async getProviderModels(provider: string): Promise<{ provider: string; models: string[]; current_model: string }> {
+    return apiRequest<{ provider: string; models: string[]; current_model: string }>(`/api/llm/models/${provider}`);
+  },
+
+  /**
+   * Test a specific provider
+   */
+  async testProvider(provider: string, model: string, apiKey?: string): Promise<{ success: boolean; provider: string; model: string; response: string; usage?: any }> {
+    return apiRequest<{ success: boolean; provider: string; model: string; response: string; usage?: any }>('/api/llm/providers/test', {
+      method: 'POST',
+      body: JSON.stringify({
+        provider,
+        model,
+        api_key: apiKey
+      }),
+    });
+  },
+
+  /**
+   * Get comprehensive health status of all providers
+   */
+  async getProviderHealth(): Promise<ProviderHealthResponse> {
+    return apiRequest<ProviderHealthResponse>('/api/llm/health');
+  },
+
+  /**
+   * Switch to a different provider
+   */
+  async switchProvider(provider: string, model: string, apiKey?: string): Promise<{ success: boolean; message: string; provider: string; model: string; test_response: string }> {
+    return apiRequest<{ success: boolean; message: string; provider: string; model: string; test_response: string }>('/api/llm/switch-provider', {
+      method: 'POST',
+      body: JSON.stringify({
+        provider,
+        model,
+        api_key: apiKey
+      }),
     });
   },
 };
@@ -208,8 +331,8 @@ export const settingsApi = {
  */
 export async function checkBackendHealth(): Promise<boolean> {
   try {
-    const response = await fetch(`${API_BASE_URL}/api/spec/status`);
-    return response.status === 200 || response.status === 404; // 404 is fine, means no active workflow
+    const response = await fetch(`${API_BASE_URL}/health`);
+    return response.status === 200;
   } catch {
     return false;
   }

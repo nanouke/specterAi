@@ -14,7 +14,7 @@ Spec-Bot is a **production-ready** AI-powered application that combines **OpenAI
 ## ✨ Features
 
 ### 🎯 **Core Capabilities**
-- 🧠 **GPT-4.1 Integration** - Latest OpenAI model with 1M token context window
+- 🧠 **Multi-Provider LLM Support** - OpenAI GPT-4.1, Anthropic Claude, and Local LLMs (LM Studio, Ollama)
 - 🔄 **LangGraph Workflow** - Intelligent orchestration with human-in-the-loop approvals
 - 💬 **Chat Interface** - Intuitive conversation-based specification generation
 - 📋 **Three-Phase Generation**: Requirements → Design → Tasks → Professional Documents
@@ -71,7 +71,10 @@ Spec-Bot is a **production-ready** AI-powered application that combines **OpenAI
 
 - **Node.js 18+** and **npm** (for frontend)
 - **Python 3.9+** (for backend)
-- **OpenAI API Key** ([Get one here](https://platform.openai.com/api-keys))
+- **LLM Provider**: Choose one of the following:
+  - **OpenAI API Key** ([Get one here](https://platform.openai.com/api-keys)) - Recommended for best results
+  - **Anthropic API Key** ([Get one here](https://console.anthropic.com/)) - Alternative cloud provider
+  - **Local LLM** (LM Studio or Ollama) - For privacy and offline use
 
 ### 🎯 **One-Command Startup (Recommended)**I don't know what you do. Which politicians look out for minors? Well, God, if you're 5'3", what the world's gonna do for people like me, people like you, just wake up and not be true. Wanna know what you think? Wanna know what you do, and they don't think you know, but I know that you do 'cause your dollar ain't and it's taxed to no end. Cause I've been selling my soul overtime hours for pain.
 
@@ -127,6 +130,45 @@ The startup scripts will automatically:
 - ✅ Install all dependencies (backend + frontend)
 - ✅ Start both servers concurrently
 - ✅ Handle cleanup when you press Ctrl+C
+
+### 🏠 **Local LLM Setup (Optional)**
+
+If you prefer to use local LLMs for privacy or offline use:
+
+#### **LM Studio Setup**
+1. **Download and install** [LM Studio](https://lmstudio.ai/)
+2. **Load a model** (e.g., Llama 2, Mistral, etc.)
+3. **Start the local server** in LM Studio
+4. **Configure environment**:
+   ```bash
+   # Add to your .env file
+   DEFAULT_LLM_PROVIDER=lmstudio
+   LMSTUDIO_BASE_URL=http://localhost:1234
+   DEFAULT_MODEL=local-model
+   ```
+5. **Test the setup**:
+   ```bash
+   cd backend
+   python test_local_llm.py
+   ```
+
+#### **Ollama Setup**
+1. **Install Ollama** from [ollama.ai](https://ollama.ai/)
+2. **Pull a model**: `ollama pull llama2`
+3. **Configure environment**:
+   ```bash
+   # Add to your .env file
+   DEFAULT_LLM_PROVIDER=ollama
+   OLLAMA_BASE_URL=http://localhost:11434
+   DEFAULT_MODEL=llama2
+   ```
+4. **Test the setup**:
+   ```bash
+   cd backend
+   python test_local_llm.py
+   ```
+
+**Note**: Local LLMs provide privacy and offline capabilities but may have different performance characteristics compared to cloud providers.
 
 ### 🔧 **Manual Setup (Alternative)**
 

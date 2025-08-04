@@ -12,6 +12,7 @@ from enum import Enum
 
 import openai
 import anthropic
+import httpx
 from config import settings
 
 logger = logging.getLogger(__name__)
@@ -318,13 +319,213 @@ class AnthropicClient(LLMClient):
         ]
 
 
+class LMStudioClient(LLMClient):
+    """LM Studio local API client implementation"""
+    
+    def _initialize_client(self) -> None:
+        """Initialize LM Studio client"""
+        self.base_url = settings.lmstudio_base_url
+        self.client = httpx.AsyncClient(base_url=self.base_url, timeout=60.0)
+        
+        # Set default model if not specified
+        if self.model_name == "default":
+            self.model_name = "local-model"
+    
+    async def generate(
+        self,
+        messages: List[LLMMessage],
+        max_tokens: Optional[int] = None,
+        temperature: Optional[float] = None,
+        **kwargs
+    ) -> LLMResponse:
+        """Generate response using LM Studio API"""
+        try:
+            # Convert messages to LM Studio format
+            lmstudio_messages = [
+                {"role": msg.role, "content": msg.content} 
+                for msg in messages
+            ]
+            
+            # Set defaults from config if not provided
+            if max_tokens is None:
+                max_tokens = settings.max_tokens
+            if temperature is None:
+                temperature = settings.temperature
+            
+            logger.info(f"Generating response with LM Studio model: {self.model_name}")
+            
+            # Prepare request payload
+            payload = {
+                "model": self.model_name,
+                "messages": lmstudio_messages,
+                "max_tokens": max_tokens,
+                "temperature": temperature,
+                "stream": False,
+                **kwargs
+            }
+            
+            # Make the API call
+            response = await self.client.post("/v1/chat/completions", json=payload)
+            response.raise_for_status()
+            
+            data = response.json()
+            
+            # Extract the generated content
+            content = data["choices"][0]["message"]["content"]
+            if not content:
+                raise LLMError("Empty response from LM Studio API")
+            
+            # Extract usage information
+            usage = None
+            if "usage" in data:
+                usage = {
+                    "prompt_tokens": data["usage"].get("prompt_tokens", 0),
+                    "completion_tokens": data["usage"].get("completion_tokens", 0),
+                    "total_tokens": data["usage"].get("total_tokens", 0)
+                }
+            
+            return LLMResponse(
+                content=content,
+                model=self.model_name,
+                usage=usage,
+                metadata={"provider": "lmstudio"},
+                raw_response=data
+            )
+            
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code == 429:
+                raise RateLimitError(f"LM Studio rate limit exceeded: {e}")
+            elif e.response.status_code == 401:
+                raise AuthenticationError(f"LM Studio authentication failed: {e}")
+            else:
+                raise LLMError(f"LM Studio API error: {e}")
+        except Exception as e:
+            raise LLMError(f"Unexpected error with LM Studio: {e}")
+    
+    def get_available_models(self) -> List[str]:
+        """Get list of available models from LM Studio"""
+        try:
+            # LM Studio typically uses the model name provided in the request
+            return [self.model_name]
+        except Exception as e:
+            logger.error(f"Failed to get LM Studio models: {e}")
+            return []
+
+
+class OllamaClient(LLMClient):
+    """Ollama local API client implementation"""
+    
+    def _initialize_client(self) -> None:
+        """Initialize Ollama client"""
+        self.base_url = settings.ollama_base_url
+        self.client = httpx.AsyncClient(base_url=self.base_url, timeout=60.0)
+        
+        # Set default model if not specified
+        if self.model_name == "default":
+            self.model_name = "llama2"
+    
+    async def generate(
+        self,
+        messages: List[LLMMessage],
+        max_tokens: Optional[int] = None,
+        temperature: Optional[float] = None,
+        **kwargs
+    ) -> LLMResponse:
+        """Generate response using Ollama API"""
+        try:
+            # Convert messages to Ollama format
+            ollama_messages = [
+                {"role": msg.role, "content": msg.content} 
+                for msg in messages
+            ]
+            
+            # Set defaults from config if not provided
+            if max_tokens is None:
+                max_tokens = settings.max_tokens
+            if temperature is None:
+                temperature = settings.temperature
+            
+            logger.info(f"Generating response with Ollama model: {self.model_name}")
+            
+            # Prepare request payload for Ollama
+            payload = {
+                "model": self.model_name,
+                "messages": ollama_messages,
+                "stream": False,
+                "options": {
+                    "num_predict": max_tokens,
+                    "temperature": temperature,
+                    **kwargs
+                }
+            }
+            
+            # Make the API call
+            response = await self.client.post("/api/chat", json=payload)
+            response.raise_for_status()
+            
+            data = response.json()
+            
+            # Extract the generated content
+            content = data["message"]["content"]
+            if not content:
+                raise LLMError("Empty response from Ollama API")
+            
+            # Ollama doesn't provide detailed usage stats, so we estimate
+            # This is a rough estimation based on content length
+            estimated_tokens = len(content.split()) * 1.3  # Rough token estimation
+            usage = {
+                "prompt_tokens": 0,  # Ollama doesn't provide this
+                "completion_tokens": int(estimated_tokens),
+                "total_tokens": int(estimated_tokens)
+            }
+            
+            return LLMResponse(
+                content=content,
+                model=self.model_name,
+                usage=usage,
+                metadata={"provider": "ollama"},
+                raw_response=data
+            )
+            
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code == 404:
+                raise ModelNotFoundError(f"Ollama model '{self.model_name}' not found: {e}")
+            elif e.response.status_code == 500:
+                raise LLMError(f"Ollama server error: {e}")
+            else:
+                raise LLMError(f"Ollama API error: {e}")
+        except Exception as e:
+            raise LLMError(f"Unexpected error with Ollama: {e}")
+    
+    def get_available_models(self) -> List[str]:
+        """Get list of available models from Ollama"""
+        try:
+            # This would require a sync call, but we'll return the current model
+            # In a real implementation, you might want to cache this or make it async
+            return [self.model_name]
+        except Exception as e:
+            logger.error(f"Failed to get Ollama models: {e}")
+            return []
+    
+    async def get_available_models_async(self) -> List[str]:
+        """Get list of available models from Ollama (async version)"""
+        try:
+            response = await self.client.get("/api/tags")
+            response.raise_for_status()
+            data = response.json()
+            return [model["name"] for model in data.get("models", [])]
+        except Exception as e:
+            logger.error(f"Failed to get Ollama models: {e}")
+            return []
+
+
 class LLMClientFactory:
     """Factory class for creating LLM clients"""
     
     @staticmethod
     def create_client(
         provider: str,
-        api_key: str,
+        api_key: str = None,  # Make optional for local providers
         model_name: str = "default"
     ) -> LLMClient:
         """Create an LLM client for the specified provider"""
@@ -335,6 +536,10 @@ class LLMClientFactory:
             return OpenAIClient(api_key=api_key, model_name=model_name)
         elif provider_lower == "anthropic":
             return AnthropicClient(api_key=api_key, model_name=model_name)
+        elif provider_lower == "lmstudio":
+            return LMStudioClient(api_key="", model_name=model_name)  # No API key needed
+        elif provider_lower == "ollama":
+            return OllamaClient(api_key="", model_name=model_name) # No API key needed
         else:
             raise ValueError(f"Unsupported LLM provider: {provider}")
     
@@ -354,9 +559,87 @@ class LLMClientFactory:
             if not settings.anthropic_api_key:
                 raise ValueError("Anthropic API key not configured")
             return AnthropicClient(api_key=settings.anthropic_api_key, model_name=model)
+        
+        elif provider == "lmstudio":
+            return LMStudioClient(api_key="", model_name=model)
+            
+        elif provider == "ollama":
+            return OllamaClient(api_key="", model_name=model)
             
         else:
             raise ValueError(f"Unsupported LLM provider in config: {provider}")
+    
+    @staticmethod
+    async def create_with_fallback() -> LLMClient:
+        """Create an LLM client with fallback to available providers"""
+        
+        # Try the configured provider first
+        try:
+            return LLMClientFactory.create_from_config()
+        except Exception as e:
+            logger.warning(f"Failed to create client with configured provider: {e}")
+        
+        # Fallback order: OpenAI -> Anthropic -> LM Studio -> Ollama
+        fallback_providers = [
+            ("openai", settings.openai_api_key),
+            ("anthropic", settings.anthropic_api_key),
+            ("lmstudio", ""),
+            ("ollama", "")
+        ]
+        
+        for provider, api_key in fallback_providers:
+            try:
+                if provider in ["openai", "anthropic"] and not api_key:
+                    continue
+                
+                client = LLMClientFactory.create_client(provider, api_key)
+                
+                # Test the client
+                if await LLMClientFactory._test_client(client):
+                    logger.info(f"Successfully created client with fallback provider: {provider}")
+                    return client
+                    
+            except Exception as e:
+                logger.warning(f"Failed to create client with provider {provider}: {e}")
+                continue
+        
+        raise LLMError("No available LLM providers found")
+    
+    @staticmethod
+    async def _test_client(client: LLMClient) -> bool:
+        """Test if a client is working by making a simple request"""
+        try:
+            # Create a simple test message
+            test_messages = [LLMMessage(role="user", content="Hello")]
+            
+            # Try to generate a response (with minimal tokens to avoid costs)
+            response = await client.generate(
+                messages=test_messages,
+                max_tokens=10,
+                temperature=0.1
+            )
+            
+            return bool(response.content)
+            
+        except Exception as e:
+            logger.debug(f"Client test failed: {e}")
+            return False
+    
+    @staticmethod
+    def get_available_providers() -> List[str]:
+        """Get list of available providers based on configuration"""
+        providers = []
+        
+        if settings.openai_api_key:
+            providers.append("openai")
+        
+        if settings.anthropic_api_key:
+            providers.append("anthropic")
+        
+        # Local providers are always available (will be tested at runtime)
+        providers.extend(["lmstudio", "ollama"])
+        
+        return providers
 
 
 # Convenience function for getting a client
@@ -374,8 +657,34 @@ def get_llm_client(
     provider = provider or settings.default_llm_provider
     model_name = model_name or settings.default_model
     
-    # Get API key based on provider
+    # For local providers, don't require API key
+    if provider in ["lmstudio", "ollama"]:
+        return LLMClientFactory.create_client(provider, "", model_name)
+    
+    # For cloud providers, get API key based on provider
     if api_key:
         return LLMClientFactory.create_client(provider, api_key, model_name)
     else:
-        return LLMClientFactory.create_from_config() 
+        return LLMClientFactory.create_from_config()
+
+
+# Async convenience function with fallback
+async def get_llm_client_with_fallback(
+    provider: Optional[str] = None,
+    model_name: Optional[str] = None,
+    api_key: Optional[str] = None
+) -> LLMClient:
+    """
+    Get an LLM client with fallback to available providers.
+    This is the recommended function for production use.
+    """
+    
+    # If specific provider is requested, try it first
+    if provider:
+        try:
+            return get_llm_client(provider, model_name, api_key)
+        except Exception as e:
+            logger.warning(f"Requested provider {provider} failed: {e}")
+    
+    # Otherwise, use fallback mechanism
+    return await LLMClientFactory.create_with_fallback() 

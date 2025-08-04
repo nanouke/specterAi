@@ -99,6 +99,65 @@ DEFAULT_MODEL=gpt-4.1
 
 ### API Keys Required
 
+## 🤖 Local LLM Support
+
+Spec-Bot now supports local LLM providers (LM Studio and Ollama) in addition to cloud providers. This allows you to run the system without API costs and with full privacy.
+
+### Supported Local Providers
+
+#### LM Studio
+- **URL**: `http://localhost:1234`
+- **Setup**: Download from [lmstudio.ai](https://lmstudio.ai/)
+- **Models**: Supports various models like Llama 2, Mistral, etc.
+
+#### Ollama
+- **URL**: `http://localhost:11434`
+- **Setup**: Download from [ollama.ai](https://ollama.ai/)
+- **Models**: Supports various models like llama2, mistral, etc.
+
+### Local LLM Configuration
+
+Add these environment variables to your `.env` file:
+
+```env
+# Local LLM Configuration
+LMSTUDIO_BASE_URL=http://localhost:1234
+OLLAMA_BASE_URL=http://localhost:11434
+LOCAL_LLM_PROVIDER=lmstudio  # or ollama
+DEFAULT_LLM_PROVIDER=lmstudio  # or ollama
+DEFAULT_MODEL=local-model  # or llama2 for Ollama
+```
+
+### Setup and Testing
+
+1. **Install and start your local LLM service**
+2. **Run the setup script:**
+   ```bash
+   python setup_local_llm.py
+   ```
+3. **Test the implementation:**
+   ```bash
+   python test_local_llm_implementation.py
+   ```
+
+### Provider Fallback
+
+The system includes automatic fallback between providers:
+1. Tries the configured default provider
+2. Falls back to available cloud providers (OpenAI, Anthropic)
+3. Falls back to local providers (LM Studio, Ollama)
+
+### API Endpoints
+
+The following endpoints are available for LLM management:
+
+- `GET /api/llm/providers` - List available providers
+- `GET /api/llm/providers/status` - Get status of all providers
+- `POST /api/llm/providers/test` - Test a specific provider
+- `GET /api/llm/health` - Comprehensive health check
+- `GET /api/llm/models/{provider}` - Get models for a provider
+- `POST /api/llm/switch-provider` - Switch to a different provider
+
 - **OpenAI API Key**: Required for GPT-4.1 integration
 - **Anthropic API Key**: Required for Claude integration
 - **Tavily API Key**: Optional for web research features

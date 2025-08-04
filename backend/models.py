@@ -30,6 +30,8 @@ class LLMProvider(str, Enum):
     """Supported LLM providers"""
     OPENAI = "openai"
     ANTHROPIC = "anthropic"
+    LMSTUDIO = "lmstudio"
+    OLLAMA = "ollama"
 
 
 class ChatMessage(BaseModel):
@@ -192,6 +194,15 @@ class LLMConfigRequest(BaseModel):
     provider: LLMProvider = Field(...)
     model_name: str = Field(...)
     api_key: Optional[str] = Field(None)  # For frontend configuration
+
+
+class LocalLLMConfig(BaseModel):
+    """Configuration for local LLM providers"""
+    provider: Literal["lmstudio", "ollama"] = Field(...)
+    base_url: str = Field(...)
+    model_name: str = Field(...)
+    max_tokens: Optional[int] = Field(None)
+    temperature: Optional[float] = Field(None)
 
 
 class ErrorResponse(BaseModel):

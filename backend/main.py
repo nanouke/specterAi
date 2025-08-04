@@ -13,6 +13,7 @@ from contextlib import asynccontextmanager
 # Import API routers
 from api.workflow_routes import router as workflow_router
 from api.file_routes import router as file_router
+from api.llm_routes import router as llm_router
 
 # Configure logging
 logging.basicConfig(
@@ -48,15 +49,20 @@ app.add_middleware(
         "http://localhost:5173",  # Vite dev server
         "http://127.0.0.1:3000",
         "http://127.0.0.1:5173",
+        "http://localhost:5174",  # Additional Vite port
+        "http://127.0.0.1:5174",
     ],
     allow_credentials=True,
-    allow_methods=["*"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"],
     allow_headers=["*"],
+    expose_headers=["*"],
+    max_age=600,
 )
 
 # Include API routers
 app.include_router(workflow_router)
 app.include_router(file_router)
+app.include_router(llm_router)
 
 
 @app.get("/")
