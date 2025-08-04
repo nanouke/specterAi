@@ -29,7 +29,7 @@ export interface SpecState {
   requirements?: PhaseResult;
   design?: PhaseResult;
   tasks?: PhaseResult;
-  llm_provider?: 'openai' | 'anthropic';
+  llm_provider?: 'openai' | 'anthropic' | 'lmstudio' | 'ollama';
   model_name?: string;
   enable_research?: boolean;
   errors?: string[];
@@ -44,7 +44,7 @@ export interface SpecState {
 export interface StartWorkflowRequest {
   feature_name: string;
   description: string;
-  llm_provider?: 'openai' | 'anthropic';
+  llm_provider?: 'openai' | 'anthropic' | 'lmstudio' | 'ollama';
   model_name?: string;
   enable_research?: boolean;
 }

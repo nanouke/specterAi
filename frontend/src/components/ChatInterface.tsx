@@ -8,6 +8,7 @@ import { formatTechStackForPrompt } from '../services/techStackService';
 import type { MessageProps } from './Message';
 import type { SpecState } from '../services/api';
 import type { TechStackProfile } from '../services/techStackService';
+import { settingsApi } from '../services/api';
 
 /**
  * Main chat interface component
@@ -27,6 +28,56 @@ const ChatInterface: React.FC = () => {
   // Tech stack management
   const [selectedTechStack, setSelectedTechStack] = useState<TechStackProfile | null>(null);
   const [techStackChanged, setTechStackChanged] = useState(false);
+  
+  // Get current LLM provider from localStorage
+  const getCurrentLLMProvider = (): { provider: string; model: string } => {
+    try {
+      const settings = localStorage.getItem('specbot_settings');
+      if (settings) {
+        const parsed = JSON.parse(settings);
+        return {
+          provider: parsed.llm_provider || 'lmstudio',
+          model: parsed.model_name || 'default'
+        };
+      }
+    } catch (error) {
+      console.error('Error reading settings from localStorage:', error);
+    }
+    return { provider: 'lmstudio', model: 'default' };
+  };
+
+  // Get the best available LLM provider from backend
+  const getBestAvailableProvider = async (): Promise<{ provider: string; model: string }> => {
+    try {
+      const response = await settingsApi.getProviderStatus();
+      const { providers, default_provider } = response;
+      
+      // Check if the default provider is available
+      if (default_provider && providers[default_provider]?.available) {
+        return {
+          provider: default_provider,
+          model: providers[default_provider].models[0] || 'default'
+        };
+      }
+      
+      // Find the first available provider
+      for (const [provider, status] of Object.entries(providers)) {
+        if (status.available) {
+          return {
+            provider,
+            model: status.models[0] || 'default'
+          };
+        }
+      }
+      
+      // Fallback to LM Studio if no providers are available
+      return { provider: 'lmstudio', model: 'default' };
+    } catch (error) {
+      console.error('Error getting provider status:', error);
+      // Fallback to LM Studio
+      return { provider: 'lmstudio', model: 'default' };
+    }
+  };
   
   // Ref to track if polling should stop
   const shouldStopPollingRef = useRef(false);
@@ -501,7 +552,7 @@ const ChatInterface: React.FC = () => {
     ];
     
     if (workflowState && 
-        approvalStates.includes(workflowState.status) &&
+        workflowState.status && approvalStates.includes(workflowState.status) &&
         !workflowState.pending_approval) {
       setError('No approval is currently pending. The workflow may have already been processed.');
       return;
@@ -539,9 +590,20 @@ const ChatInterface: React.FC = () => {
           });
         }
         
+        // Get current LLM provider from settings
+        const { provider, model } = await getBestAvailableProvider();
+        
+        console.log('Starting workflow with provider:', provider, 'model:', model);
+        
+        // Ensure provider is one of the expected values
+        const validProviders = ['openai', 'anthropic', 'lmstudio', 'ollama'] as const;
+        const validProvider = validProviders.includes(provider as any) ? provider as 'openai' | 'anthropic' | 'lmstudio' | 'ollama' : 'lmstudio';
+        
         const state = await workflowApi.startWorkflow({
           feature_name: featureName,
           description: enhancedDescription,
+          llm_provider: validProvider,
+          model_name: model,
         });
 
         setWorkflowState(state);

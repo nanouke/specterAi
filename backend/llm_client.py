@@ -127,21 +127,39 @@ class OpenAIClient(LLMClient):
                 for msg in messages
             ]
             
-            # Set defaults from config if not provided
+            # Get provider-specific configuration
+            provider_config = settings.get_provider_config("openai")
+            
+            # Set defaults from provider config if not provided
             if max_tokens is None:
-                max_tokens = settings.max_tokens
+                max_tokens = provider_config["max_tokens"]
             if temperature is None:
-                temperature = settings.temperature
+                temperature = provider_config["temperature"]
+            
+            # Add advanced parameters from config
+            generation_params = {
+                "model": self.model_name,
+                "messages": openai_messages,
+                "max_tokens": max_tokens,
+                "temperature": temperature,
+                "top_p": provider_config.get("top_p", 1.0),
+                "frequency_penalty": provider_config.get("frequency_penalty", 0.0),
+                "presence_penalty": provider_config.get("presence_penalty", 0.0),
+            }
+            
+            # Add stop sequences if configured
+            if "stop" in provider_config:
+                generation_params["stop"] = provider_config["stop"]
+            
+            # Add any additional kwargs
+            generation_params.update(kwargs)
             
             logger.info(f"Generating response with OpenAI model: {self.model_name}")
             
-            # Make the API call
-            response = await self.client.chat.completions.create(
-                model=self.model_name,
-                messages=openai_messages,
-                max_tokens=max_tokens,
-                temperature=temperature,
-                **kwargs
+            # Make the API call with timeout
+            response = await asyncio.wait_for(
+                self.client.chat.completions.create(**generation_params),
+                timeout=provider_config.get("timeout_seconds", 60)
             )
             
             # Extract the generated content
@@ -184,6 +202,40 @@ class OpenAIClient(LLMClient):
         except Exception as e:
             logger.error(f"OpenAI API error: {e}")
             raise LLMError(f"OpenAI API error: {e}")
+    
+    async def generate_with_retry(
+        self,
+        messages: List[LLMMessage],
+        max_tokens: Optional[int] = None,
+        temperature: Optional[float] = None,
+        **kwargs
+    ) -> LLMResponse:
+        """Generate response with automatic retry logic"""
+        provider_config = settings.get_provider_config("openai")
+        max_retries = provider_config.get("retry_attempts", 3)
+        retry_delay = provider_config.get("retry_delay", 1.0)
+        
+        last_exception = None
+        
+        for attempt in range(max_retries + 1):
+            try:
+                return await self.generate(messages, max_tokens, temperature, **kwargs)
+            except (RateLimitError, AuthenticationError, ModelNotFoundError) as e:
+                # Don't retry these types of errors
+                raise e
+            except Exception as e:
+                last_exception = e
+                if attempt < max_retries:
+                    logger.warning(f"Attempt {attempt + 1} failed, retrying in {retry_delay}s: {e}")
+                    await asyncio.sleep(retry_delay)
+                    # Exponential backoff
+                    retry_delay *= 2
+                else:
+                    logger.error(f"All {max_retries + 1} attempts failed")
+                    raise LLMError(f"OpenAI API failed after {max_retries + 1} attempts: {e}")
+        
+        # This should never be reached, but just in case
+        raise last_exception or LLMError("Unknown error in retry logic")
     
     def get_available_models(self) -> List[str]:
         """Get available OpenAI models (based on official OpenAI documentation)"""
@@ -352,54 +404,88 @@ class LMStudioClient(LLMClient):
             if temperature is None:
                 temperature = settings.temperature
             
-            logger.info(f"Generating response with LM Studio model: {self.model_name}")
+            # Apply LM Studio specific settings if available
+            if hasattr(settings, 'lmstudio_max_tokens') and settings.lmstudio_max_tokens:
+                max_tokens = settings.lmstudio_max_tokens
+            if hasattr(settings, 'lmstudio_temperature') and settings.lmstudio_temperature:
+                temperature = settings.lmstudio_temperature
             
-            # Prepare request payload
+            logger.info(f"Generating response with LM Studio model: {self.model_name}")
+            logger.info(f"Parameters: max_tokens={max_tokens}, temperature={temperature}")
+            
+            # Prepare request payload with conservative defaults for LM Studio
             payload = {
                 "model": self.model_name,
                 "messages": lmstudio_messages,
-                "max_tokens": max_tokens,
-                "temperature": temperature,
+                "max_tokens": min(max_tokens, 1000),  # Conservative max tokens
+                "temperature": min(temperature, 0.7),  # Conservative temperature
                 "stream": False,
                 **kwargs
             }
             
             # Make the API call
             response = await self.client.post("/v1/chat/completions", json=payload)
-            response.raise_for_status()
             
-            data = response.json()
-            
-            # Extract the generated content
-            content = data["choices"][0]["message"]["content"]
-            if not content:
-                raise LLMError("Empty response from LM Studio API")
-            
-            # Extract usage information
-            usage = None
-            if "usage" in data:
-                usage = {
-                    "prompt_tokens": data["usage"].get("prompt_tokens", 0),
-                    "completion_tokens": data["usage"].get("completion_tokens", 0),
-                    "total_tokens": data["usage"].get("total_tokens", 0)
-                }
-            
-            return LLMResponse(
-                content=content,
-                model=self.model_name,
-                usage=usage,
-                metadata={"provider": "lmstudio"},
-                raw_response=data
-            )
+            # Check for prediction errors specifically
+            if response.status_code == 200:
+                try:
+                    data = response.json()
+                except Exception as json_error:
+                    logger.error(f"Failed to parse LM Studio response JSON: {json_error}")
+                    raise LLMError(f"Invalid JSON response from LM Studio: {json_error}")
+                
+                # Check for prediction error in response
+                if "error" in data and "prediction-error" in str(data["error"]).lower():
+                    logger.error(f"LM Studio prediction error: {data['error']}")
+                    raise LLMError(f"LM Studio prediction error: {data['error']}")
+                
+                # Extract the generated content
+                if "choices" not in data or not data["choices"]:
+                    raise LLMError("No choices in LM Studio response")
+                
+                content = data["choices"][0]["message"]["content"]
+                if not content:
+                    raise LLMError("Empty response from LM Studio API")
+                
+                # Extract usage information
+                usage = None
+                if "usage" in data:
+                    usage = {
+                        "prompt_tokens": data["usage"].get("prompt_tokens", 0),
+                        "completion_tokens": data["usage"].get("completion_tokens", 0),
+                        "total_tokens": data["usage"].get("total_tokens", 0)
+                    }
+                
+                return LLMResponse(
+                    content=content,
+                    model=self.model_name,
+                    usage=usage,
+                    metadata={"provider": "lmstudio"},
+                    raw_response=data
+                )
+            else:
+                # Handle HTTP errors
+                response.raise_for_status()
             
         except httpx.HTTPStatusError as e:
             if e.response.status_code == 429:
                 raise RateLimitError(f"LM Studio rate limit exceeded: {e}")
             elif e.response.status_code == 401:
                 raise AuthenticationError(f"LM Studio authentication failed: {e}")
+            elif e.response.status_code == 500:
+                # Check if it's a prediction error
+                try:
+                    error_data = e.response.json()
+                    if "error" in error_data and "prediction-error" in str(error_data["error"]).lower():
+                        logger.error(f"LM Studio prediction error (HTTP 500): {error_data['error']}")
+                        raise LLMError(f"LM Studio prediction error: {error_data['error']}")
+                except:
+                    pass
+                raise LLMError(f"LM Studio server error (500): {e}")
             else:
                 raise LLMError(f"LM Studio API error: {e}")
         except Exception as e:
+            logger.error(f"Unexpected error with LM Studio: {e}")
             raise LLMError(f"Unexpected error with LM Studio: {e}")
     
     def get_available_models(self) -> List[str]:

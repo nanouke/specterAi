@@ -14,6 +14,7 @@ from contextlib import asynccontextmanager
 from api.workflow_routes import router as workflow_router
 from api.file_routes import router as file_router
 from api.llm_routes import router as llm_router
+from api.performance_routes import router as performance_router
 
 # Configure logging
 logging.basicConfig(
@@ -63,6 +64,7 @@ app.add_middleware(
 app.include_router(workflow_router)
 app.include_router(file_router)
 app.include_router(llm_router)
+app.include_router(performance_router)
 
 
 @app.get("/")

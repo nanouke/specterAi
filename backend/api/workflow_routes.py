@@ -54,16 +54,41 @@ async def start_workflow(
         
         # Validate LLM provider configuration
         api_keys = settings.validate_api_keys()
-        if request.llm_provider == LLMProvider.OPENAI and not api_keys["openai"]:
-            raise HTTPException(
-                status_code=400,
-                detail="OpenAI API key not configured"
-            )
-        elif request.llm_provider == LLMProvider.ANTHROPIC and not api_keys["anthropic"]:
-            raise HTTPException(
-                status_code=400,
-                detail="Anthropic API key not configured"
-            )
+        available_providers = settings.get_available_providers()
+        
+        # Check if the requested provider is available
+        if request.llm_provider == LLMProvider.OPENAI:
+            if not api_keys["openai"]:
+                # Try to fallback to a local provider
+                if "lmstudio" in available_providers:
+                    logger.warning(f"OpenAI not configured, falling back to LM Studio")
+                    request.llm_provider = LLMProvider.LMSTUDIO
+                elif "ollama" in available_providers:
+                    logger.warning(f"OpenAI not configured, falling back to Ollama")
+                    request.llm_provider = LLMProvider.OLLAMA
+                else:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="OpenAI API key not configured and no local LLM providers available"
+                    )
+        elif request.llm_provider == LLMProvider.ANTHROPIC:
+            if not api_keys["anthropic"]:
+                # Try to fallback to a local provider
+                if "lmstudio" in available_providers:
+                    logger.warning(f"Anthropic not configured, falling back to LM Studio")
+                    request.llm_provider = LLMProvider.LMSTUDIO
+                elif "ollama" in available_providers:
+                    logger.warning(f"Anthropic not configured, falling back to Ollama")
+                    request.llm_provider = LLMProvider.OLLAMA
+                else:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Anthropic API key not configured and no local LLM providers available"
+                    )
+        elif request.llm_provider in [LLMProvider.LMSTUDIO, LLMProvider.OLLAMA]:
+            # Local LLM providers don't need API keys, but we should validate they're accessible
+            logger.info(f"Using local LLM provider: {request.llm_provider.value}")
+            # Note: We could add health checks here if needed
         
         # Start workflow in background
         workflow_manager = get_workflow_manager()

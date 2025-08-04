@@ -1,0 +1,30 @@
+# LM Studio Configuration for Spec-Bot
+# Copy this to backend/.env
+
+# Local LLM Settings
+LMSTUDIO_BASE_URL=http://localhost:1234
+LOCAL_LLM_PROVIDER=lmstudio
+
+# Optimized LLM Parameters (tested and working)
+MAX_TOKENS=200
+TEMPERATURE=0.1
+TOP_P=0.9
+FREQUENCY_PENALTY=0.0
+PRESENCE_PENALTY=0.0
+
+# LM Studio Specific Settings
+LMSTUDIO_MAX_TOKENS=200
+LMSTUDIO_TEMPERATURE=0.1
+
+# Default Provider Settings
+DEFAULT_LLM_PROVIDER=lmstudio
+DEFAULT_MODEL=local-model
+
+# Timeout and Retry Settings
+TIMEOUT_SECONDS=60
+RETRY_ATTEMPTS=3
+RETRY_DELAY=1.0
+
+# Other Settings
+ENVIRONMENT=development
+LOG_LEVEL=info

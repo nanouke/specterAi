@@ -1,0 +1,247 @@
+#!/usr/bin/env python3
+"""
+LM Studio Configuration Fix Script
+Helps adjust settings to resolve prediction errors
+"""
+
+import asyncio
+import sys
+import os
+import json
+import httpx
+from pathlib import Path
+
+# Add the backend directory to the Python path
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from config import settings
+
+async def test_configuration_fixes():
+    """Test different configuration combinations to find what works"""
+    print("🔧 Testing LM Studio Configuration Fixes")
+    print("="*50)
+    
+    # Test configurations that often resolve prediction errors
+    test_configs = [
+        {
+            "name": "Conservative Settings",
+            "max_tokens": 200,
+            "temperature": 0.1,
+            "top_p": 0.9,
+            "frequency_penalty": 0.0,
+            "presence_penalty": 0.0
+        },
+        {
+            "name": "Balanced Settings", 
+            "max_tokens": 500,
+            "temperature": 0.3,
+            "top_p": 0.95,
+            "frequency_penalty": 0.0,
+            "presence_penalty": 0.0
+        },
+        {
+            "name": "Minimal Settings",
+            "max_tokens": 100,
+            "temperature": 0.0,
+            "top_p": 1.0,
+            "frequency_penalty": 0.0,
+            "presence_penalty": 0.0
+        },
+        {
+            "name": "Default Settings",
+            "max_tokens": 1000,
+            "temperature": 0.7,
+            "top_p": 1.0,
+            "frequency_penalty": 0.0,
+            "presence_penalty": 0.0
+        }
+    ]
+    
+    simple_prompt = "Write a short hello message."
+    
+    for config in test_configs:
+        print(f"\n🧪 Testing: {config['name']}")
+        print(f"   max_tokens: {config['max_tokens']}")
+        print(f"   temperature: {config['temperature']}")
+        print(f"   top_p: {config['top_p']}")
+        
+        try:
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                payload = {
+                    "model": "local-model",
+                    "messages": [
+                        {"role": "user", "content": simple_prompt}
+                    ],
+                    "max_tokens": config["max_tokens"],
+                    "temperature": config["temperature"],
+                    "top_p": config["top_p"],
+                    "frequency_penalty": config["frequency_penalty"],
+                    "presence_penalty": config["presence_penalty"],
+                    "stream": False
+                }
+                
+                response = await client.post(
+                    f"{settings.lmstudio_base_url}/v1/chat/completions",
+                    json=payload,
+                    timeout=30.0
+                )
+                
+                if response.status_code == 200:
+                    data = response.json()
+                    content = data["choices"][0]["message"]["content"]
+                    print(f"   ✅ SUCCESS: {content[:50]}...")
+                    
+                    # If this works, test with a slightly more complex prompt
+                    if await test_complex_prompt(config):
+                        print(f"   🎯 RECOMMENDED: This configuration works well!")
+                        return config
+                else:
+                    print(f"   ❌ FAILED: {response.status_code}")
+                    if response.text:
+                        print(f"      Error: {response.text[:100]}...")
+                        
+        except Exception as e:
+            print(f"   ❌ ERROR: {e}")
+    
+    return None
+
+async def test_complex_prompt(config):
+    """Test with a more complex prompt using the given configuration"""
+    try:
+        complex_prompt = """Please provide a brief overview of software development phases.
+
+Keep it short and simple."""
+        
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            payload = {
+                "model": "local-model",
+                "messages": [
+                    {"role": "user", "content": complex_prompt}
+                ],
+                "max_tokens": config["max_tokens"],
+                "temperature": config["temperature"],
+                "top_p": config["top_p"],
+                "frequency_penalty": config["frequency_penalty"],
+                "presence_penalty": config["presence_penalty"],
+                "stream": False
+            }
+            
+            response = await client.post(
+                f"{settings.lmstudio_base_url}/v1/chat/completions",
+                json=payload,
+                timeout=30.0
+            )
+            
+            return response.status_code == 200
+            
+    except Exception:
+        return False
+
+def create_optimized_env_file(working_config):
+    """Create an optimized .env file with working settings"""
+    if not working_config:
+        print("\n❌ No working configuration found")
+        return
+    
+    print(f"\n📝 Creating optimized configuration...")
+    
+    env_content = f"""# LM Studio Optimized Configuration
+# Generated by fix_lmstudio_config.py
+
+# Local LLM Settings
+LMSTUDIO_BASE_URL=http://localhost:1234
+LOCAL_LLM_PROVIDER=lmstudio
+
+# Optimized LLM Parameters (tested and working)
+MAX_TOKENS={working_config['max_tokens']}
+TEMPERATURE={working_config['temperature']}
+TOP_P={working_config['top_p']}
+FREQUENCY_PENALTY={working_config['frequency_penalty']}
+PRESENCE_PENALTY={working_config['presence_penalty']}
+
+# LM Studio Specific Settings
+LMSTUDIO_MAX_TOKENS={working_config['max_tokens']}
+LMSTUDIO_TEMPERATURE={working_config['temperature']}
+
+# Timeout and Retry Settings
+TIMEOUT_SECONDS=60
+RETRY_ATTEMPTS=3
+RETRY_DELAY=1.0
+
+# Other Settings (keep existing values)
+DEFAULT_LLM_PROVIDER=lmstudio
+DEFAULT_MODEL=local-model
+ENVIRONMENT=development
+LOG_LEVEL=info
+"""
+    
+    env_file_path = Path(".env")
+    
+    # Check if .env exists and backup
+    if env_file_path.exists():
+        backup_path = Path(".env.backup")
+        if not backup_path.exists():
+            env_file_path.rename(backup_path)
+            print(f"   📦 Backed up existing .env to .env.backup")
+    
+    # Write new .env file
+    with open(env_file_path, "w") as f:
+        f.write(env_content)
+    
+    print(f"   ✅ Created optimized .env file")
+    print(f"   📍 Location: {env_file_path.absolute()}")
+    print(f"   🔧 Configuration: {working_config['name']}")
+
+def print_manual_fixes():
+    """Print manual fixes to try"""
+    print("\n" + "="*60)
+    print("🔧 MANUAL FIXES TO TRY")
+    print("="*60)
+    
+    print("\n1. **LM Studio Application Settings:**")
+    print("   - Open LM Studio")
+    print("   - Go to Settings → Local Server")
+    print("   - Reduce 'Context Length' to 2048 or 4096")
+    print("   - Set 'Threads' to 4-8 (not too high)")
+    print("   - Try 'CPU Only' if GPU issues persist")
+    
+    print("\n2. **Model Settings:**")
+    print("   - Try a smaller model (7B instead of 13B+)")
+    print("   - Check model file integrity")
+    print("   - Ensure sufficient RAM (8GB+ free)")
+    
+    print("\n3. **System Settings:**")
+    print("   - Close other memory-intensive applications")
+    print("   - Restart LM Studio")
+    print("   - Check Windows Task Manager for memory usage")
+    
+    print("\n4. **Alternative Models to Try:**")
+    print("   - Llama-2-7b-chat.Q4_K_M.gguf")
+    print("   - Mistral-7B-Instruct-v0.2.Q4_K_M.gguf")
+    print("   - Phi-2.Q4_K_M.gguf")
+    print("   - TinyLlama-1.1B-Chat-v1.0.Q4_K_M.gguf")
+
+async def main():
+    """Run configuration fixes"""
+    print("🚀 LM Studio Configuration Fix Tool")
+    print("="*40)
+    
+    # Test different configurations
+    working_config = await test_configuration_fixes()
+    
+    if working_config:
+        print(f"\n🎉 Found working configuration: {working_config['name']}")
+        create_optimized_env_file(working_config)
+        
+        print(f"\n✅ Next steps:")
+        print(f"   1. Restart your Spec-Bot backend")
+        print(f"   2. Try generating tasks again")
+        print(f"   3. If issues persist, try the manual fixes below")
+    else:
+        print(f"\n❌ No working configuration found")
+        print(f"   This suggests a deeper issue with LM Studio setup")
+    
+    print_manual_fixes()
+
+if __name__ == "__main__":
+    asyncio.run(main()) 
